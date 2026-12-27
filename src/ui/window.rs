@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::dialogs::{pick_files, pick_target, sort_by_name};
-use super::dwm::{apply_frosted_glass, window_dpi, work_area};
+use super::dwm::{apply_frosted_glass, maximized_area, window_dpi, work_area};
 use super::paint::{HEADER_H, PAD, paint};
 use super::renderer::Renderer;
 use super::state::{Action, App, WM_APP_EVENT};
@@ -104,7 +104,8 @@ unsafe fn create_window() -> windows::core::Result<HWND> {
             WS_EX_NOREDIRECTIONBITMAP,
             CLASS_NAME,
             w!("Goose Clipper"),
-            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+            // Without WS_CAPTION it would maximize over the taskbar.
+            WS_OVERLAPPEDWINDOW,
             0,
             0,
             800,
@@ -317,7 +318,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_NCCALCSIZE if wparam.0 != 0 => {
             if unsafe { IsZoomed(hwnd) }.as_bool() {
                 // Otherwise the edges would be outside of the screen.
-                unsafe { *(lparam.0 as *mut RECT) = work_area(hwnd) };
+                let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+                *rect = maximized_area(rect);
             }
             return LRESULT(0);
         }
