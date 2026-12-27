@@ -74,6 +74,12 @@ impl Rect {
         Self::new(self.x + dx, self.y + dy, (self.w - dx * 2.0).max(0.0), (self.h - dy * 2.0).max(0.0))
     }
 
+    pub fn intersect(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let (right, bottom) = (self.right().min(other.right()), self.bottom().min(other.bottom()));
+        Self::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
+    }
+
     /// Centers the largest area with the given shape.
     pub fn fit(self, (w, h): (u32, u32)) -> Self {
         let scale = (self.w / w as f32).min(self.h / h as f32);
@@ -102,7 +108,7 @@ pub enum Hit {
     Shorter,
     Longer,
     Split,
-    Delete,
+    Delete(usize),
     Ruler,
     Clip(usize),
     TrimStart(usize),

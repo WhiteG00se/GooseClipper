@@ -138,10 +138,17 @@ impl Timeline {
         self.playhead = self.start_of(i + 1);
     }
 
-    pub fn delete_current(&mut self) {
-        if let Some((i, _)) = self.current() {
-            self.edit(|clips| drop(clips.remove(i)));
-            self.playhead = self.start_of(i.min(self.clips.len()));
+    /// Keeps the shown frame if it belongs to another clip.
+    pub fn delete(&mut self, index: usize) {
+        // Fast clicks can arrive before the removed row is gone from the screen.
+        let Some((current, frame)) = self.current().filter(|_| index < self.clips.len()) else {
+            return;
+        };
+        self.edit(|clips| drop(clips.remove(index)));
+        if index == current {
+            self.playhead = self.start_of(index);
+        } else {
+            self.seek_to_frame(current - usize::from(index < current), frame);
         }
     }
 
@@ -258,8 +265,11 @@ pub mod tests {
 
         t.move_clip(0, 3);
         assert_eq!(ranges(&t), [(1, 120, 300), (2, 0, 150), (1, 0, 120)]);
-        t.seek(0.0);
-        t.delete_current();
+        t.seek(7.0);
+        assert_eq!(t.current(), Some((1, 30)));
+        t.delete(3); // No such clip
+        t.delete(0);
+        assert_eq!(t.current(), Some((0, 30)));
         assert_eq!(ranges(&t), [(2, 0, 150), (1, 0, 120)]);
         t.undo();
         t.undo();

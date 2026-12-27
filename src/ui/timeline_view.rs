@@ -1,15 +1,25 @@
 use super::renderer::{Align, Rgba, TextStyle};
 use super::state::App;
 use super::widgets::{
-    ACCENT, CTRL_ACTIVE_BG, CTRL_ACTIVE_BORDER, CTRL_HOVER, Hit, Painter, Rect,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WINDOW_BG,
+    ACCENT, CARD_BORDER, CTRL_ACTIVE_BG, CTRL_ACTIVE_BORDER, CTRL_HOVER, Hit, Look, Painter, Rect,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WINDOW_BG, glyph,
 };
 use crate::timeline::{Clip, Timeline};
 
-pub const RULER_H: f32 = 22.0;
+const RULER_H: f32 = 22.0;
+/// Every clip has its own row.
+const ROW_H: f32 = 46.0;
+const ROW_GAP: f32 = 4.0;
+const MIN_ROWS: f32 = 3.0;
+const CARD_PAD: (f32, f32) = (10.0, 8.0);
+const DELETE_W: f32 = 32.0;
+const DELETE_GAP: f32 = 8.0;
+const ROW_BG: Rgba = Rgba::new(255, 255, 255, 0.012);
 const CLIP_HOVER: Rgba = Rgba::new(255, 255, 255, 0.16);
 const HANDLE_W: f32 = 9.0;
 const DRAG_THRESHOLD: f32 = 5.0;
+/// Rows per mouse movement above or below the rows.
+const DRAG_SCROLL: f32 = 0.15;
 const MAX_PIXELS_PER_SECOND: f64 = 2000.0;
 const MAX_PICTURE_SECONDS: f64 = 3600.0;
 
@@ -19,17 +29,26 @@ pub struct View {
     zoom: f64,
     /// Seconds hidden on the left.
     scroll: f64,
+    /// Rows hidden at the top. Shown rounded to whole rows.
+    row_scroll: f32,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { zoom: 1.0, scroll: 0.0 }
+        Self { zoom: 1.0, scroll: 0.0, row_scroll: 0.0 }
     }
+}
+
+/// Fits whole rows. Doesn't depend on the clips, so that the buttons above never move.
+pub fn timeline_height(window_h: f32) -> f32 {
+    let other = RULER_H + CARD_PAD.1 * 2.0;
+    let rows = ((window_h * 0.25 - other) / ROW_H).floor().max(MIN_ROWS);
+    other + rows * ROW_H
 }
 
 pub enum Drag {
     Scrub,
-    Move { index: usize, from_x: f32, x: f32, moved: bool },
+    Move { index: usize, from_y: f32, x: f32, y: f32, moved: bool },
     Trim(Trim),
 }
 
@@ -68,10 +87,22 @@ impl Trim {
 }
 
 impl App {
-    /// The area of the clips, below the ruler.
+    /// The area of the clips, below the ruler and left of the delete buttons.
     fn track(&self) -> Rect {
-        let card = self.layout().timeline.inset(10.0, 8.0);
-        Rect::new(card.x, card.y + RULER_H, card.w, card.h - RULER_H)
+        let card = self.layout().timeline.inset(CARD_PAD.0, CARD_PAD.1);
+        Rect::new(card.x, card.y + RULER_H, card.w - DELETE_W - DELETE_GAP, card.h - RULER_H)
+    }
+
+    fn visible_rows(&self) -> usize {
+        (self.track().h / ROW_H).round() as usize
+    }
+
+    fn first_row(&self) -> usize {
+        self.view.row_scroll.round() as usize
+    }
+
+    fn row_y(&self, index: usize) -> f32 {
+        self.track().y + (index as f32 - self.first_row() as f32) * ROW_H
     }
 
     fn pixels_per_second(&self) -> f64 {
@@ -95,6 +126,8 @@ impl App {
 
     /// Keeps the view valid after the length changed.
     pub fn clamp_view(&mut self) {
+        let hidden_rows = self.timeline.clips.len().saturating_sub(self.visible_rows());
+        self.view.row_scroll = self.view.row_scroll.clamp(0.0, hidden_rows as f32);
         if self.drag.is_none() {
             let fit = self.track().w as f64 / self.timeline.duration().max(0.01);
             self.view.zoom = self.view.zoom.clamp(1.0, (MAX_PIXELS_PER_SECOND / fit).max(1.0));
@@ -104,6 +137,11 @@ impl App {
     }
 
     pub fn follow_playhead(&mut self) {
+        self.follow_time();
+        self.follow_row();
+    }
+
+    pub fn follow_time(&mut self) {
         let offset = self.timeline.playhead - self.view.scroll;
         if self.drag.is_none() && !(0.0..=self.visible_seconds()).contains(&offset) {
             self.view.scroll = self.timeline.playhead;
@@ -111,12 +149,24 @@ impl App {
         }
     }
 
-    pub fn wheel(&mut self, x: f32, y: f32, notches: f32, shift: bool) {
+    pub fn follow_row(&mut self) {
+        if let Some((row, _)) = self.timeline.current() {
+            let first = self.first_row();
+            let last_first = (row + 1).saturating_sub(self.visible_rows());
+            if !(last_first..=row).contains(&first) {
+                self.view.row_scroll = first.clamp(last_first, row) as f32;
+            }
+        }
+    }
+
+    pub fn wheel(&mut self, x: f32, y: f32, notches: f32, ctrl: bool, shift: bool) {
         if self.export.open || self.drag.is_some() || !self.layout().timeline.contains(x, y) {
             return;
         }
         if shift {
             self.view.scroll -= notches as f64 * self.visible_seconds() * 0.15;
+        } else if !ctrl {
+            self.view.row_scroll -= notches;
         } else {
             let time = self.time_at(x);
             self.view.zoom *= 1.25_f64.powf(notches as f64);
@@ -126,7 +176,7 @@ impl App {
         self.clamp_view();
     }
 
-    pub fn start_drag(&mut self, hit: Hit, x: f32) {
+    pub fn start_drag(&mut self, hit: Hit, x: f32, y: f32) {
         self.pause();
         let trim = |index, at_start| {
             Drag::Trim(Trim {
@@ -143,7 +193,7 @@ impl App {
             Hit::TrimEnd(index) => Some(trim(index, false)),
             Hit::Clip(index) => {
                 self.timeline.seek(self.time_at(x));
-                Some(Drag::Move { index, from_x: x, x, moved: false })
+                Some(Drag::Move { index, from_y: y, x, y, moved: false })
             }
             _ => {
                 self.timeline.seek(self.time_at(x));
@@ -152,13 +202,19 @@ impl App {
         };
     }
 
-    pub fn drag_to(&mut self, new_x: f32) {
+    pub fn drag_to(&mut self, new_x: f32, new_y: f32) {
         let time = self.time_at(new_x);
+        let track = self.track();
         match &mut self.drag {
             Some(Drag::Scrub) => self.timeline.seek(time),
-            Some(Drag::Move { from_x, x, moved, .. }) => {
-                *x = new_x;
-                *moved |= (new_x - *from_x).abs() > DRAG_THRESHOLD;
+            Some(Drag::Move { from_y, x, y, moved, .. }) => {
+                (*x, *y) = (new_x, new_y);
+                *moved |= (new_y - *from_y).abs() > DRAG_THRESHOLD;
+                if *moved && new_y < track.y {
+                    self.view.row_scroll -= DRAG_SCROLL;
+                } else if *moved && new_y > track.bottom() {
+                    self.view.row_scroll += DRAG_SCROLL;
+                }
             }
             Some(Drag::Trim(trim)) => self.view.scroll = trim.apply(&mut self.timeline, new_x),
             None => {}
@@ -167,8 +223,8 @@ impl App {
 
     pub fn end_drag(&mut self) {
         match self.drag.take() {
-            Some(Drag::Move { index, x, moved: true, .. }) => {
-                let gap = self.gap_at(x);
+            Some(Drag::Move { index, y, moved: true, .. }) => {
+                let gap = self.gap_at(y);
                 self.timeline.move_clip(index, gap);
             }
             Some(Drag::Trim(trim)) => self.timeline.commit(trim.before),
@@ -177,19 +233,11 @@ impl App {
         self.clamp_view();
     }
 
-    /// Where a clip dropped at `x` would go.
-    fn gap_at(&self, x: f32) -> usize {
-        let time = self.time_at(x);
-        let mut start = 0.0;
-        self.timeline
-            .clips
-            .iter()
-            .take_while(|clip| {
-                let middle = start + clip.duration() * 0.5;
-                start += clip.duration();
-                middle < time
-            })
-            .count()
+    /// Where a clip dropped at `y` would go.
+    fn gap_at(&self, y: f32) -> usize {
+        let track = self.track();
+        let row = ((y.clamp(track.y, track.bottom()) - track.y) / ROW_H).round() as usize;
+        (self.first_row() + row).min(self.timeline.clips.len())
     }
 
     pub fn paint_timeline(&self, p: &mut Painter) {
@@ -200,23 +248,26 @@ impl App {
         if self.timeline.clips.is_empty() {
             return;
         }
-        p.r.push_clip(card.inset(6.0, 2.0));
+        self.paint_row_ends(p);
+        // A bit wider, for the playhead at the ends
+        let area = Rect::new(track.x - 4.0, card.y + 2.0, track.w + 8.0, card.h - 4.0);
+        p.r.push_clip(area);
         self.paint_ruler(p, ruler);
         let current = self.timeline.current().map(|(i, _)| i);
         let mut time = 0.0;
         for (i, clip) in self.timeline.clips.iter().enumerate() {
             let x = self.x_at(time);
             time += clip.duration();
-            let rect = Rect::new(x, track.y, (self.x_at(time) - x).max(2.0), track.h);
-            if rect.right() > card.x && rect.x < card.right() {
-                paint_clip(p, clip, i, rect, card, current == Some(i));
+            let rect = Rect::new(x, self.row_y(i), (self.x_at(time) - x).max(2.0), ROW_H - ROW_GAP);
+            let visible = rect.intersect(Rect { y: track.y, h: track.h, ..area });
+            if visible.w > 0.0 && visible.h > 0.0 {
+                paint_clip(p, clip, i, rect, area, current == Some(i));
             }
         }
-        if let Some(Drag::Move { index, x, moved: true, .. }) = self.drag {
-            let gap = self.gap_at(x);
-            let line = self.x_at(self.timeline.start_of(gap));
-            p.r.fill_round_rect(Rect::new(line - 1.5, track.y - 4.0, 3.0, track.h + 8.0), 1.5, TEXT_PRIMARY);
-            let ghost = Rect::new(x - 60.0, track.y + 10.0, 120.0, track.h - 20.0);
+        if let Some(Drag::Move { index, x, y, moved: true, .. }) = self.drag {
+            let line = self.row_y(self.gap_at(y)) - ROW_GAP * 0.5;
+            p.r.fill_round_rect(Rect::new(track.x, line - 1.5, track.w, 3.0), 1.5, TEXT_PRIMARY);
+            let ghost = Rect::new(x - 60.0, y - 15.0, 120.0, 30.0);
             p.r.fill_round_rect(ghost, 8.0, Rgba::new(40, 60, 80, 0.95));
             p.r.stroke_round_rect(ghost, 8.0, 1.0, CTRL_ACTIVE_BORDER);
             let name = &self.timeline.clips[index].media.name;
@@ -227,6 +278,24 @@ impl App {
             p.r.fill_circle(x, ruler.y + 7.0, 5.0, ACCENT);
         }
         p.r.pop_clip();
+    }
+
+    /// The background and delete button of every visible row, and the scroll position.
+    fn paint_row_ends(&self, p: &mut Painter) {
+        let track = self.track();
+        let (first, shown, count) = (self.first_row(), self.visible_rows(), self.timeline.clips.len());
+        for i in first..count.min(first + shown) {
+            let row = Rect { y: self.row_y(i), h: ROW_H - ROW_GAP, ..track };
+            p.r.fill_round_rect(row, 8.0, ROW_BG);
+            let button = Rect { x: track.right() + DELETE_GAP, w: DELETE_W, ..row };
+            p.button(Hit::Delete(i), button, glyph::DELETE, TextStyle::Icon, Look::Normal);
+        }
+        if count > shown {
+            let part = track.h / count as f32;
+            let x = self.layout().timeline.right() - 6.0;
+            let bar = Rect::new(x, track.y + first as f32 * part, 3.0, shown as f32 * part);
+            p.r.fill_round_rect(bar, 1.5, TEXT_MUTED);
+        }
     }
 
     fn paint_ruler(&self, p: &mut Painter, ruler: Rect) {
@@ -250,7 +319,7 @@ impl App {
     }
 }
 
-fn paint_clip(p: &mut Painter, clip: &Clip, index: usize, rect: Rect, card: Rect, is_current: bool) {
+fn paint_clip(p: &mut Painter, clip: &Clip, index: usize, rect: Rect, area: Rect, is_current: bool) {
     let body = Rect { w: (rect.w - 2.0).max(1.5), ..rect };
     let hovered = matches!(p.hovered, Some(Hit::Clip(i) | Hit::TrimStart(i) | Hit::TrimEnd(i)) if i == index);
     p.r.fill_round_rect(body, 8.0, WINDOW_BG);
@@ -261,7 +330,7 @@ fn paint_clip(p: &mut Painter, clip: &Clip, index: usize, rect: Rect, card: Rect
     });
 
     let handle = HANDLE_W.min(body.w * 0.25);
-    let content = body.inset(HANDLE_W + 3.0, 6.0);
+    let content = body.inset(HANDLE_W + 3.0, 4.0);
     if content.w > 4.0 {
         p.r.push_clip(content);
         let mut text_x = content.x;
@@ -285,15 +354,10 @@ fn paint_clip(p: &mut Painter, clip: &Clip, index: usize, rect: Rect, card: Rect
         }
         p.r.pop_clip();
     }
-    if is_current {
-        p.r.stroke_round_rect(body, 8.0, 1.0, CTRL_ACTIVE_BORDER);
-    }
+    let border = if is_current { CTRL_ACTIVE_BORDER } else { CARD_BORDER };
+    p.r.stroke_round_rect(body, 8.0, 1.0, border);
 
-    let visible = |zone: Rect| {
-        let left = zone.x.max(card.x);
-        Rect { x: left, w: (zone.right().min(card.right()) - left).max(0.0), ..zone }
-    };
-    p.zone(Hit::Clip(index), visible(rect));
+    p.zone(Hit::Clip(index), rect.intersect(area));
     let start = Rect { w: handle, ..body };
     let end = Rect { x: body.right() - handle, w: handle, ..body };
     for (id, zone) in [(Hit::TrimStart(index), start), (Hit::TrimEnd(index), end)] {
@@ -302,7 +366,7 @@ fn paint_clip(p: &mut Painter, clip: &Clip, index: usize, rect: Rect, card: Rect
             let grip = Rect::new(zone.x + zone.w * 0.5 - 1.0, zone.y + zone.h * 0.3, 2.5, zone.h * 0.4);
             p.r.fill_round_rect(grip, 1.2, color);
         }
-        p.zone(id, visible(zone));
+        p.zone(id, zone.intersect(area));
     }
 }
 

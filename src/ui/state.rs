@@ -245,9 +245,15 @@ impl App {
             return;
         }
         if let Some((time, image)) = playback.take_frame() {
+            let row = |timeline: &Timeline| timeline.current().map(|(i, _)| i);
+            let before = row(&self.timeline);
             self.timeline.seek(time);
             self.frame = Some(image);
-            self.follow_playhead();
+            self.follow_time();
+            // Otherwise the other rows couldn't be reached while playing.
+            if row(&self.timeline) != before {
+                self.follow_row();
+            }
         }
         if ended {
             self.playback = None;

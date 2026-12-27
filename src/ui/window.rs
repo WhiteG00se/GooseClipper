@@ -165,6 +165,8 @@ impl Window {
         match msg {
             WM_APP_EVENT => app.handle_events(),
             WM_SIZE => self.update_size(hwnd),
+            // The next row moves under the mouse, a double-click must not remove it too.
+            WM_LBUTTONDBLCLK if matches!(app.hit_test(x, y), Some(Hit::Delete(_))) => {}
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 action = app.click(x, y);
                 if app.drag.is_some() {
@@ -190,7 +192,7 @@ impl Window {
                     self.tracking_mouse = unsafe { TrackMouseEvent(&mut track) }.is_ok();
                 }
                 if app.drag.is_some() {
-                    app.drag_to(x);
+                    app.drag_to(x, y);
                 } else {
                     let hovered = app.hit_test(x, y);
                     if hovered == app.hovered {
@@ -210,7 +212,7 @@ impl Window {
                 }
                 let notches = high(wparam.0 as isize) as f32 / WHEEL_DELTA as f32;
                 let (x, y) = (point.x as f32 / app.scale, point.y as f32 / app.scale);
-                app.wheel(x, y, notches, is_down(VK_SHIFT.0));
+                app.wheel(x, y, notches, is_down(VK_CONTROL.0), is_down(VK_SHIFT.0));
             }
             WM_KEYDOWN => action = app.key(wparam.0 as u16, is_down(VK_CONTROL.0)),
             WM_DROPFILES => {

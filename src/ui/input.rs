@@ -42,7 +42,7 @@ impl App {
             Hit::ExportSize => self.popup = toggle(Popup::ExportSize),
             Hit::ExportFps => self.popup = toggle(Popup::ExportFps),
             Hit::PlayPause => self.toggle_playback(),
-            Hit::Ruler | Hit::Clip(_) | Hit::TrimStart(_) | Hit::TrimEnd(_) => self.start_drag(hit, x),
+            Hit::Ruler | Hit::Clip(_) | Hit::TrimStart(_) | Hit::TrimEnd(_) => self.start_drag(hit, x, y),
             Hit::OpenExport => self.open_export(),
             Hit::CloseExport => self.export.open = false,
             Hit::ExportVideoTab => self.export.show_tab(true),
@@ -64,7 +64,14 @@ impl App {
             Hit::StepBack => self.timeline.step(false),
             Hit::StepForward => self.timeline.step(true),
             Hit::Split => self.timeline.split(),
-            Hit::Delete => self.timeline.delete_current(),
+            Hit::Delete(index) => {
+                let is_current = self.timeline.current().is_some_and(|(i, _)| i == index);
+                self.timeline.delete(index);
+                if !is_current {
+                    // The rows stay where they are, to remove more of them.
+                    return;
+                }
+            }
             Hit::Mute => self.timeline.change_current(|clip| clip.muted = !clip.muted && clip.media.audio.is_some()),
             Hit::Shorter => self.change_picture_length(-1.0),
             Hit::Longer => self.change_picture_length(1.0),
@@ -106,7 +113,11 @@ impl App {
             (VK_RIGHT, false) => self.edit(Hit::StepForward),
             (VK_S, false) => self.edit(Hit::Split),
             (VK_M, false) => self.edit(Hit::Mute),
-            (VK_DELETE, false) => self.edit(Hit::Delete),
+            (VK_DELETE, false) => {
+                if let Some((index, _)) = self.timeline.current() {
+                    self.edit(Hit::Delete(index));
+                }
+            }
             (VK_HOME, false) => self.jump(0.0),
             (VK_END, false) => self.jump(f64::MAX),
             _ => {}

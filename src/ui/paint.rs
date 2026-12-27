@@ -1,6 +1,6 @@
 use super::renderer::{Align, Renderer, Rgba, TextStyle};
 use super::state::{App, Popup};
-use super::timeline_view::format_time;
+use super::timeline_view::{format_time, timeline_height};
 use super::widgets::{
     CONTROL_H, CTRL_ACTIVE_BG, CTRL_BG, ERROR_TEXT, Hit, Look, Painter, Rect, TEXT_PRIMARY,
     TEXT_SECONDARY, WINDOW_BG, WINDOW_FROST_TOP, glyph,
@@ -9,7 +9,6 @@ use super::widgets::{
 pub const PAD: f32 = 18.0;
 const GAP: f32 = 10.0;
 pub const HEADER_H: f32 = 28.0;
-const TIMELINE_H: f32 = 96.0;
 const FOOTER_H: f32 = 34.0;
 const ICON_W: f32 = 36.0;
 pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0];
@@ -25,7 +24,8 @@ impl Layout {
     pub fn new(w: f32, h: f32) -> Self {
         let inner = w - PAD * 2.0;
         let footer = Rect::new(PAD, h - PAD - FOOTER_H, inner, FOOTER_H);
-        let timeline = Rect::new(PAD, footer.y - GAP - TIMELINE_H, inner, TIMELINE_H);
+        let timeline_h = timeline_height(h);
+        let timeline = Rect::new(PAD, footer.y - GAP - timeline_h, inner, timeline_h);
         let controls = Rect::new(PAD, timeline.y - GAP - CONTROL_H, inner, CONTROL_H);
         let top = PAD + HEADER_H + GAP;
         let preview = Rect::new(PAD, top, inner, (controls.y - GAP - top).max(1.0));
@@ -114,8 +114,6 @@ fn paint_controls(p: &mut Painter, app: &App) {
     };
     let clip = &app.timeline.clips[index];
     let mut x = row.right() - ICON_W;
-    p.button(Hit::Delete, icon(x), glyph::DELETE, TextStyle::Icon, Look::Normal);
-    x -= ICON_W + 6.0;
     p.button(Hit::Split, icon(x), glyph::CUT, TextStyle::Icon, Look::Normal);
     if clip.media.is_picture {
         x -= ICON_W + 20.0;
@@ -174,10 +172,10 @@ fn hint(hit: Hit) -> &'static str {
         Hit::Speed => "Speed of the selected clip",
         Hit::Mute => "Sound of the selected clip on or off (M)",
         Hit::Shorter | Hit::Longer => "How long the picture is shown",
-        Hit::Split => "Cut the clip in two at the blue line (S)",
-        Hit::Delete => "Remove the selected clip (Del)",
-        Hit::Ruler => "Click or drag to move the blue line. Mouse wheel: zoom, with Shift: scroll",
-        Hit::Clip(_) => "Click to select, drag to move. Mouse wheel: zoom, with Shift: scroll",
+        Hit::Split => "Cut the selected clip into two rows at the blue line (S)",
+        Hit::Delete(_) => "Remove this clip (Del removes the selected one)",
+        Hit::Ruler => "Click or drag to move the blue line. Ctrl + mouse wheel: zoom, Shift: scroll",
+        Hit::Clip(_) => "Click to select, drag up or down to reorder. Ctrl + mouse wheel: zoom, Shift: scroll",
         Hit::TrimStart(_) | Hit::TrimEnd(_) => "Drag to make the clip shorter or longer",
         Hit::OpenExport => "Save as a video or picture",
         _ => "",
