@@ -10,9 +10,9 @@ pub enum Format {
     Png,
 }
 
-pub const VIDEO_FORMATS: [Format; 3] = [Format::H264, Format::H265, Format::Ffv1];
+pub const VIDEO_FORMATS: [Format; 3] = [Format::H265, Format::H264, Format::Ffv1];
 pub const PICTURE_FORMATS: [Format; 5] =
-    [Format::Jpg, Format::Heic, Format::Webp, Format::WebpLossless, Format::Png];
+    [Format::Heic, Format::Jpg, Format::Webp, Format::WebpLossless, Format::Png];
 
 impl Format {
     pub fn name(self) -> &'static str {
