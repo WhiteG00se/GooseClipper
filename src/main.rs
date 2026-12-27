@@ -5,6 +5,7 @@ mod ffmpeg;
 mod filters;
 mod media;
 mod player;
+mod start_menu;
 mod timeline;
 mod ui;
 

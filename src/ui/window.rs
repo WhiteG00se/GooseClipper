@@ -26,6 +26,7 @@ use super::paint::{HEADER_H, PAD, paint};
 use super::renderer::Renderer;
 use super::state::{Action, App, WM_APP_EVENT};
 use super::widgets::Hit;
+use crate::start_menu;
 
 const CLASS_NAME: PCWSTR = w!("GooseClipperWindow");
 const SIZE_DIP: (f32, f32) = (1100.0, 760.0);
@@ -66,6 +67,9 @@ pub fn run(files: Vec<PathBuf>, offscreen: bool) -> Result<(), String> {
 
         let mut window = Window { app: App::new(hwnd)?, renderer: None, tracking_mouse: false };
         window.app.add_files(files);
+        if !offscreen && let Err(e) = start_menu::refresh_shortcut() {
+            window.app.show_error(e);
+        }
         window.update_size(hwnd);
         window.redraw(hwnd)?;
         WINDOW.set(Some(window));
