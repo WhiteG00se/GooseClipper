@@ -1,5 +1,6 @@
+use super::paint::{speed_items, speed_label};
 use super::renderer::{Align, Rgba, TextStyle};
-use super::state::App;
+use super::state::{App, Popup};
 use super::widgets::{
     ACCENT, CARD_BORDER, CTRL_ACTIVE_BG, CTRL_ACTIVE_BORDER, CTRL_HOVER, Hit, Look, Painter, Rect,
     TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, WINDOW_BG, glyph,
@@ -13,7 +14,8 @@ const ROW_GAP: f32 = 4.0;
 const MIN_ROWS: f32 = 3.0;
 const CARD_PAD: (f32, f32) = (10.0, 8.0);
 const DELETE_W: f32 = 32.0;
-const DELETE_GAP: f32 = 8.0;
+const SPEED_W: f32 = 48.0;
+const BUTTON_GAP: f32 = 8.0;
 const ROW_BG: Rgba = Rgba::new(255, 255, 255, 0.012);
 const CLIP_HOVER: Rgba = Rgba::new(255, 255, 255, 0.16);
 const HANDLE_W: f32 = 9.0;
@@ -87,10 +89,11 @@ impl Trim {
 }
 
 impl App {
-    /// The area of the clips, below the ruler and left of the delete buttons.
+    /// The area of the clips, below the ruler and left of the buttons of each row.
     fn track(&self) -> Rect {
         let card = self.layout().timeline.inset(CARD_PAD.0, CARD_PAD.1);
-        Rect::new(card.x, card.y + RULER_H, card.w - DELETE_W - DELETE_GAP, card.h - RULER_H)
+        let buttons = BUTTON_GAP + SPEED_W + BUTTON_GAP + DELETE_W;
+        Rect::new(card.x, card.y + RULER_H, card.w - buttons, card.h - RULER_H)
     }
 
     fn visible_rows(&self) -> usize {
@@ -163,6 +166,7 @@ impl App {
         if self.export.open || self.drag.is_some() || !self.layout().timeline.contains(x, y) {
             return;
         }
+        self.popup = None;
         if shift {
             self.view.scroll -= notches as f64 * self.visible_seconds() * 0.15;
         } else if !ctrl {
@@ -278,16 +282,29 @@ impl App {
             p.r.fill_circle(x, ruler.y + 7.0, 5.0, ACCENT);
         }
         p.r.pop_clip();
+        if let Some(Popup::ClipSpeed(index)) = self.popup {
+            let button = self.speed_button(index);
+            let anchor = Rect { x: button.right() - 84.0, w: 84.0, ..button };
+            p.popup(anchor, &speed_items(self.timeline.clips[index].speed), card.bottom());
+        }
     }
 
-    /// The background and delete button of every visible row, and the scroll position.
+    fn speed_button(&self, index: usize) -> Rect {
+        Rect::new(self.track().right() + BUTTON_GAP, self.row_y(index), SPEED_W, ROW_H - ROW_GAP)
+    }
+
+    /// The background and buttons of every visible row, and the scroll position.
     fn paint_row_ends(&self, p: &mut Painter) {
         let track = self.track();
         let (first, shown, count) = (self.first_row(), self.visible_rows(), self.timeline.clips.len());
         for i in first..count.min(first + shown) {
             let row = Rect { y: self.row_y(i), h: ROW_H - ROW_GAP, ..track };
             p.r.fill_round_rect(row, 8.0, ROW_BG);
-            let button = Rect { x: track.right() + DELETE_GAP, w: DELETE_W, ..row };
+            let clip = &self.timeline.clips[i];
+            let look = if clip.media.is_picture { Look::Disabled } else { Look::active(clip.speed != 1.0) };
+            let button = self.speed_button(i);
+            p.button(Hit::ClipSpeed(i), button, &speed_label(clip.speed), TextStyle::Small, look);
+            let button = Rect { x: button.right() + BUTTON_GAP, w: DELETE_W, ..button };
             p.button(Hit::Delete(i), button, glyph::DELETE, TextStyle::Icon, Look::Normal);
         }
         if count > shown {

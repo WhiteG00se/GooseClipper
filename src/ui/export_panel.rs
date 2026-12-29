@@ -128,7 +128,7 @@ impl App {
         match popup {
             Popup::ExportSize => self.export.size = index,
             Popup::ExportFps => self.export.fps = index,
-            Popup::Speed => {}
+            _ => {}
         }
     }
 

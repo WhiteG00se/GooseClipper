@@ -174,6 +174,7 @@ impl Window {
                     unsafe { SetCapture(hwnd) };
                 }
             }
+            WM_RBUTTONDOWN if app.drag.is_none() => app.right_click(x, y),
             WM_LBUTTONUP | WM_CAPTURECHANGED => {
                 if app.drag.is_some() {
                     app.end_drag();

@@ -52,6 +52,29 @@ impl Clip {
     }
 }
 
+/// How far a button moves the playhead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Frame,
+    FiveFrames,
+    Second,
+    /// To the start or end of the row, then of the next one.
+    Row,
+}
+
+impl Step {
+    pub const ALL: [Self; 4] = [Self::Frame, Self::FiveFrames, Self::Second, Self::Row];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Frame => "1 frame",
+            Self::FiveFrames => "5 frames",
+            Self::Second => "1 second",
+            Self::Row => "Start / end of row",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Timeline {
     pub clips: Vec<Clip>,
@@ -100,7 +123,30 @@ impl Timeline {
         self.playhead = self.start_of(index) + self.clips[index].offset_of(frame);
     }
 
-    pub fn step(&mut self, forward: bool) {
+    pub fn step(&mut self, step: Step, forward: bool) {
+        match step {
+            Step::Frame => self.step_frame(forward),
+            Step::FiveFrames => (0..5).for_each(|_| self.step_frame(forward)),
+            Step::Second => self.seek(self.playhead + if forward { 1.0 } else { -1.0 }),
+            Step::Row => self.step_row(forward),
+        }
+    }
+
+    fn step_row(&mut self, forward: bool) {
+        let Some((i, frame)) = self.current() else {
+            return;
+        };
+        if forward {
+            let at_last = frame == self.clips[i].end - 1;
+            let row = (i + usize::from(at_last)).min(self.clips.len() - 1);
+            self.seek_to_frame(row, self.clips[row].end - 1);
+        } else {
+            let at_first = frame == self.clips[i].first;
+            self.playhead = self.start_of(i.saturating_sub(usize::from(at_first)));
+        }
+    }
+
+    fn step_frame(&mut self, forward: bool) {
         let Some((i, frame)) = self.current() else {
             return;
         };
@@ -164,12 +210,18 @@ impl Timeline {
         self.playhead = self.start_of(to);
     }
 
-    /// Changes the current clip, keeping the shown frame if it still exists.
+    /// Changes a clip, keeping the shown frame if it still exists.
+    pub fn change(&mut self, index: usize, change: impl FnOnce(&mut Clip)) {
+        if let Some((current, frame)) = self.current().filter(|_| index < self.clips.len()) {
+            self.edit(|clips| change(&mut clips[index]));
+            let clip = &self.clips[current];
+            self.seek_to_frame(current, frame.clamp(clip.first, clip.end - 1));
+        }
+    }
+
     pub fn change_current(&mut self, change: impl FnOnce(&mut Clip)) {
-        if let Some((i, frame)) = self.current() {
-            self.edit(|clips| change(&mut clips[i]));
-            let clip = &self.clips[i];
-            self.seek_to_frame(i, frame.clamp(clip.first, clip.end - 1));
+        if let Some((index, _)) = self.current() {
+            self.change(index, change);
         }
     }
 
@@ -289,16 +341,49 @@ pub mod tests {
         t.change_current(|c| c.speed = 1.5);
         let mut seen = vec![t.current().unwrap()];
         for _ in 0..11 {
-            t.step(true);
+            t.step(Step::Frame, true);
             seen.push(t.current().unwrap());
         }
         let all: Vec<_> = (0..7).map(|f| (0, f)).chain((0..5).map(|f| (1, f))).collect();
         assert_eq!(seen, all);
-        t.step(true);
+        t.step(Step::Frame, true);
         assert_eq!(t.current(), Some((1, 4)));
         for expected in all.iter().rev().skip(1) {
-            t.step(false);
+            t.step(Step::Frame, false);
             assert_eq!(t.current(), Some(*expected));
         }
+    }
+
+    #[test]
+    fn takes_larger_steps() {
+        let mut t = Timeline::default();
+        t.add(media(1, 100, false));
+        t.add(media(2, 50, false));
+        for (step, forward, expected) in [
+            (Step::FiveFrames, true, (0, 5)),
+            (Step::Second, true, (0, 35)),
+            (Step::Row, true, (0, 99)),
+            (Step::FiveFrames, true, (1, 4)),
+            (Step::Second, false, (0, 74)),
+            (Step::Row, true, (0, 99)),
+            (Step::Row, true, (1, 49)),
+            (Step::Row, true, (1, 49)),
+            (Step::Row, false, (1, 0)),
+            (Step::Row, false, (0, 0)),
+            (Step::Second, false, (0, 0)),
+        ] {
+            t.step(step, forward);
+            assert_eq!(t.current(), Some(expected), "{step:?} {forward}");
+        }
+    }
+
+    #[test]
+    fn changing_another_clip_keeps_the_shown_frame() {
+        let mut t = Timeline::default();
+        t.add(media(1, 100, false));
+        t.add(media(2, 50, false));
+        t.seek_to_frame(1, 20);
+        t.change(0, |c| c.speed = 4.0);
+        assert_eq!((t.clips[0].speed, t.current()), (4.0, Some((1, 20))));
     }
 }

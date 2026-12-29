@@ -100,10 +100,10 @@ pub enum Hit {
     Undo,
     Redo,
     AddFiles,
-    StepBack,
+    Step { big: bool, forward: bool },
     PlayPause,
-    StepForward,
-    Speed,
+    PlaybackSpeed,
+    ClipSpeed(usize),
     Mute,
     Shorter,
     Longer,
@@ -187,7 +187,11 @@ impl Painter<'_> {
         self.r.fill_round_rect(rect, 8.0, bg);
         let border = if look == Look::Active { CTRL_ACTIVE_BORDER } else { Rgba::new(255, 255, 255, 0.06) };
         self.r.stroke_round_rect(rect, 8.0, 1.0, border);
-        self.text(label, rect, style, Align::Center, color);
+        // The font has no double arrows.
+        let offsets: &[f32] = if matches!(id, Hit::Step { big: true, .. }) { &[-3.5, 3.5] } else { &[0.0] };
+        for dx in offsets {
+            self.text(label, Rect { x: rect.x + dx, ..rect }, style, Align::Center, color);
+        }
         if look != Look::Disabled {
             self.zone(id, rect);
         }

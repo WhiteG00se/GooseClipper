@@ -6,6 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use super::paint::SPEEDS;
 use super::state::{Action, App, Popup};
 use super::widgets::Hit;
+use crate::timeline::{Step, Timeline};
 
 const PICTURE_STEP: f64 = 0.5;
 
@@ -19,11 +20,11 @@ impl App {
         let hit = self.hit_test(x, y);
         let popup = self.popup.take();
         if let (Some(Hit::PopupItem(index)), Some(kind)) = (hit, popup) {
-            if kind == Popup::Speed {
-                self.pause();
-                self.timeline.change_current(|clip| clip.speed = SPEEDS[index]);
-            } else {
-                self.choose_export_option(kind, index);
+            match kind {
+                Popup::PlaybackSpeed => self.set_playback_speed(SPEEDS[index]),
+                Popup::ClipSpeed(row) => self.timeline.change(row, |clip| clip.speed = SPEEDS[index]),
+                Popup::Step { big, .. } => self.steps[usize::from(big)] = Step::ALL[index],
+                Popup::ExportSize | Popup::ExportFps => self.choose_export_option(kind, index),
             }
             return Action::None;
         }
@@ -38,10 +39,15 @@ impl App {
             Hit::Close => return Action::Close,
             Hit::AddFiles => return Action::AddFiles,
             Hit::StartExport => return Action::SaveAs,
-            Hit::Speed => self.popup = toggle(Popup::Speed),
+            Hit::PlaybackSpeed => self.popup = toggle(Popup::PlaybackSpeed),
+            Hit::ClipSpeed(index) => {
+                self.pause();
+                self.popup = toggle(Popup::ClipSpeed(index));
+            }
             Hit::ExportSize => self.popup = toggle(Popup::ExportSize),
             Hit::ExportFps => self.popup = toggle(Popup::ExportFps),
             Hit::PlayPause => self.toggle_playback(),
+            Hit::Step { big, forward } => self.step(big, forward),
             Hit::Ruler | Hit::Clip(_) | Hit::TrimStart(_) | Hit::TrimEnd(_) => self.start_drag(hit, x, y),
             Hit::OpenExport => self.open_export(),
             Hit::CloseExport => self.export.open = false,
@@ -55,14 +61,21 @@ impl App {
         Action::None
     }
 
+    /// Opens the choice of steps.
+    pub fn right_click(&mut self, x: f32, y: f32) {
+        let popup = self.popup.take();
+        if let Some(Hit::Step { big, forward }) = self.hit_test(x, y) {
+            let kind = Popup::Step { big, forward };
+            self.popup = (popup != Some(kind)).then_some(kind);
+        }
+    }
+
     /// Changes that need the playback to stop first.
     fn edit(&mut self, hit: Hit) {
         self.pause();
         match hit {
             Hit::Undo => self.timeline.undo(),
             Hit::Redo => self.timeline.redo(),
-            Hit::StepBack => self.timeline.step(false),
-            Hit::StepForward => self.timeline.step(true),
             Hit::Split => self.timeline.split(),
             Hit::Delete(index) => {
                 let is_current = self.timeline.current().is_some_and(|(i, _)| i == index);
@@ -109,8 +122,8 @@ impl App {
             (VK_Z, true) => self.edit(Hit::Undo),
             (VK_Y, true) => self.edit(Hit::Redo),
             (VK_SPACE, false) => self.toggle_playback(),
-            (VK_LEFT, false) => self.edit(Hit::StepBack),
-            (VK_RIGHT, false) => self.edit(Hit::StepForward),
+            (VK_LEFT, big) => self.step(big, false),
+            (VK_RIGHT, big) => self.step(big, true),
             (VK_S, false) => self.edit(Hit::Split),
             (VK_M, false) => self.edit(Hit::Mute),
             (VK_DELETE, false) => {
@@ -118,16 +131,27 @@ impl App {
                     self.edit(Hit::Delete(index));
                 }
             }
-            (VK_HOME, false) => self.jump(0.0),
-            (VK_END, false) => self.jump(f64::MAX),
+            (VK_HOME, false) => self.move_playhead(|timeline| timeline.seek(0.0)),
+            (VK_END, false) => self.move_playhead(|timeline| timeline.seek(f64::MAX)),
             _ => {}
         }
         Action::None
     }
 
-    fn jump(&mut self, time: f64) {
+    fn step(&mut self, big: bool, forward: bool) {
+        let step = self.steps[usize::from(big)];
+        self.move_playhead(|timeline| timeline.step(step, forward));
+    }
+
+    /// Goes on playing from the new position if it was playing before.
+    fn move_playhead(&mut self, change: impl FnOnce(&mut Timeline)) {
+        let was_playing = self.is_playing();
         self.pause();
-        self.timeline.seek(time);
+        change(&mut self.timeline);
         self.follow_playhead();
+        // Playing from the end would start over.
+        if was_playing && !self.timeline.at_end() {
+            self.toggle_playback();
+        }
     }
 }

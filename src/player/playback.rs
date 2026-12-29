@@ -42,10 +42,12 @@ pub struct Playback {
 
 impl Playback {
     /// Plays from the playhead, with pictures that fit into `max_size`.
+    /// `speed` comes on top of the speed of each clip.
     /// `notify(false)` announces a new frame, `notify(true)` the end.
     pub fn start(
         timeline: &Timeline,
         max_size: (u32, u32),
+        speed: f64,
         notify: impl Fn(bool) + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -61,6 +63,9 @@ impl Playback {
             clips = timeline.clips[index..].to_vec();
             clips[0].first = frame;
             begin = timeline.start_of(index) + timeline.clips[index].offset_of(frame);
+        }
+        for clip in &mut clips {
+            clip.speed *= speed;
         }
         audio::start(clips.clone(), shared.clone());
         let (tx, rx) = sync_channel(FRAMES_AHEAD);
@@ -86,7 +91,7 @@ impl Playback {
             let _ = tx.send((time, Image { width: 0, height: 0, data: Vec::new() }));
         });
         let presenter = shared.clone();
-        std::thread::spawn(move || present(&presenter, rx, begin, notify));
+        std::thread::spawn(move || present(&presenter, rx, |time| begin + time * speed, notify));
         Self { shared }
     }
 
@@ -112,7 +117,13 @@ fn open(clip: &Clip, max: (u32, u32)) -> Result<(FrameReader, Fps), String> {
     FrameReader::open(clip, clip.first, fps, count, size).map(|reader| (reader, fps))
 }
 
-fn present(shared: &Shared, frames: Receiver<(f64, Image)>, begin: f64, notify: impl Fn(bool)) {
+/// `on_timeline` turns the seconds since the start into a time on the timeline.
+fn present(
+    shared: &Shared,
+    frames: Receiver<(f64, Image)>,
+    on_timeline: impl Fn(f64) -> f64,
+    notify: impl Fn(bool),
+) {
     let mut last_shown = Instant::now();
     for (time, image) in frames {
         shared.ready.store(true, Ordering::Relaxed);
@@ -135,7 +146,7 @@ fn present(shared: &Shared, frames: Receiver<(f64, Image)>, begin: f64, notify: 
             continue;
         }
         last_shown = Instant::now();
-        let was_empty = shared.frame.lock().unwrap().replace((begin + time, Arc::new(image))).is_none();
+        let was_empty = shared.frame.lock().unwrap().replace((on_timeline(time), Arc::new(image))).is_none();
         if was_empty {
             notify(false);
         }

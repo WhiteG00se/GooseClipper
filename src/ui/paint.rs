@@ -5,6 +5,7 @@ use super::widgets::{
     CONTROL_H, CTRL_ACTIVE_BG, CTRL_BG, ERROR_TEXT, Hit, Look, Painter, Rect, TEXT_PRIMARY,
     TEXT_SECONDARY, WINDOW_BG, WINDOW_FROST_TOP, glyph,
 };
+use crate::timeline::Step;
 
 pub const PAD: f32 = 18.0;
 const GAP: f32 = 10.0;
@@ -102,11 +103,38 @@ fn paint_controls(p: &mut Painter, app: &App) {
     let any = Look::enabled(!app.timeline.clips.is_empty());
     let icon = |x: f32| Rect::new(x, row.y, ICON_W, row.h);
     let play = if app.is_playing() { glyph::PAUSE } else { glyph::PLAY };
-    p.button(Hit::StepBack, icon(row.x), glyph::BACK, TextStyle::Icon, any);
-    p.button(Hit::PlayPause, icon(row.x + ICON_W + 6.0), play, TextStyle::Icon, any);
-    p.button(Hit::StepForward, icon(row.x + (ICON_W + 6.0) * 2.0), glyph::FORWARD, TextStyle::Icon, any);
+    let step = |big, forward| Hit::Step { big, forward };
+    let mut popup = None;
+    let mut x = row.x;
+    for (id, symbol) in [
+        (step(true, false), glyph::BACK),
+        (step(false, false), glyph::BACK),
+        (Hit::PlayPause, play),
+        (step(false, true), glyph::FORWARD),
+        (step(true, true), glyph::FORWARD),
+    ] {
+        p.button(id, icon(x), symbol, TextStyle::Icon, any);
+        if let (Hit::Step { big, forward }, Some(open)) = (id, app.popup)
+            && open == (Popup::Step { big, forward })
+        {
+            let chosen = app.steps[usize::from(big)];
+            let items = Step::ALL.iter().map(|&s| (s.label().to_string(), s == chosen)).collect();
+            popup = Some((Rect { w: 160.0, ..icon(x) }, items));
+        }
+        x += ICON_W + 6.0;
+    }
+    let speed = Rect::new(x, row.y, 116.0, row.h);
+    let open = app.popup == Some(Popup::PlaybackSpeed);
+    p.dropdown(Hit::PlaybackSpeed, speed, &format!("Speed {}", speed_label(app.playback_speed)), open);
+    if open {
+        popup = Some((speed, speed_items(app.playback_speed)));
+    }
+    if let Some((anchor, items)) = popup {
+        // Drawn over the preview, which is painted before.
+        p.popup(anchor, &items, row.bottom());
+    }
     let time = format!("{} / {}", format_time(app.timeline.playhead), format_time(app.timeline.duration()));
-    let label = Rect::new(row.x + (ICON_W + 6.0) * 3.0 + 6.0, row.y, 180.0, row.h);
+    let label = Rect::new(speed.right() + 12.0, row.y, 146.0, row.h);
     p.text(&time, label, TextStyle::Body, Align::Left, TEXT_SECONDARY);
 
     let Some((index, _)) = app.timeline.current() else {
@@ -130,15 +158,15 @@ fn paint_controls(p: &mut Painter, app: &App) {
         let symbol = if clip.muted { glyph::MUTED } else { glyph::SOUND };
         p.button(Hit::Mute, icon(x), symbol, TextStyle::Icon, Look::active(clip.muted));
     }
-    x -= 128.0 + 6.0;
-    let speed = Rect::new(x, row.y, 128.0, row.h);
-    let open = app.popup == Some(Popup::Speed);
-    p.dropdown(Hit::Speed, speed, &format!("Speed {}\u{00D7}", clip.speed), open);
-    if open {
-        let items: Vec<_> = SPEEDS.iter().map(|&s| (format!("{s}\u{00D7}"), s == clip.speed)).collect();
-        // Drawn over the preview, which is painted before.
-        p.popup(speed, &items, speed.bottom());
-    }
+}
+
+pub fn speed_label(speed: f64) -> String {
+    format!("{speed}\u{00D7}")
+}
+
+/// The choices of a speed list.
+pub fn speed_items(chosen: f64) -> Vec<(String, bool)> {
+    SPEEDS.iter().map(|&s| (speed_label(s), s == chosen)).collect()
 }
 
 fn paint_footer(p: &mut Painter, app: &App) {
@@ -151,25 +179,32 @@ fn paint_footer(p: &mut Painter, app: &App) {
     let look = if ready { Look::Active } else { Look::Disabled };
     p.button(Hit::OpenExport, export, "Export", TextStyle::BodyMedium, look);
 
+    let hint = app.hovered.map(|hit| hint(app, hit)).unwrap_or_default();
     let (text, color) = match &app.message {
         Some(m) if m.is_error => (m.text.as_str(), ERROR_TEXT),
         Some(m) => (m.text.as_str(), TEXT_PRIMARY),
         None if app.importing > 0 => ("Opening\u{2026}", TEXT_SECONDARY),
-        None => (app.hovered.map_or("", hint), TEXT_SECONDARY),
+        None => (hint.as_str(), TEXT_SECONDARY),
     };
     let middle = Rect::new(add.right() + 14.0, row.y, export.x - add.right() - 28.0, row.h);
     p.text(text, middle, TextStyle::Small, Align::Center, color);
 }
 
-fn hint(hit: Hit) -> &'static str {
-    match hit {
+fn hint(app: &App, hit: Hit) -> String {
+    let text = match hit {
         Hit::Undo => "Undo (Ctrl+Z)",
         Hit::Redo => "Redo (Ctrl+Y)",
         Hit::AddFiles => "Open videos or pictures (Ctrl+O)",
-        Hit::StepBack => "One frame back (Left arrow)",
+        Hit::Step { big, forward } => {
+            let direction = if forward { "Forward" } else { "Back" };
+            let arrow = if forward { "Right" } else { "Left" };
+            let ctrl = if big { "Ctrl + " } else { "" };
+            let step = app.steps[usize::from(big)].label();
+            return format!("{direction}: {step} ({ctrl}{arrow} arrow). Right-click to change");
+        }
         Hit::PlayPause => "Play or pause (Space)",
-        Hit::StepForward => "One frame forward (Right arrow)",
-        Hit::Speed => "Speed of the selected clip",
+        Hit::PlaybackSpeed => "Playback speed in this window only, the export stays the same",
+        Hit::ClipSpeed(_) => "Speed of this clip, also in the export",
         Hit::Mute => "Sound of the selected clip on or off (M)",
         Hit::Shorter | Hit::Longer => "How long the picture is shown",
         Hit::Split => "Cut the selected clip into two rows at the blue line (S)",
@@ -179,7 +214,8 @@ fn hint(hit: Hit) -> &'static str {
         Hit::TrimStart(_) | Hit::TrimEnd(_) => "Drag to make the clip shorter or longer",
         Hit::OpenExport => "Save as a video or picture",
         _ => "",
-    }
+    };
+    text.to_string()
 }
 
 pub fn paint_progress(p: &mut Painter, rect: Rect, progress: f32) {

@@ -12,7 +12,7 @@ use super::widgets::{Hit, HitZone, Rect};
 use crate::export::original_size;
 use crate::media::{Image, Media, TempDir, fit, import};
 use crate::player::{Playback, StillRequest, Stills};
-use crate::timeline::Timeline;
+use crate::timeline::{Step, Timeline};
 
 /// Posted when a background thread has sent an `Event`.
 pub const WM_APP_EVENT: u32 = WM_APP + 1;
@@ -58,7 +58,10 @@ pub enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Popup {
-    Speed,
+    PlaybackSpeed,
+    ClipSpeed(usize),
+    /// Opened at one of the two buttons, but applies to both.
+    Step { big: bool, forward: bool },
     ExportSize,
     ExportFps,
 }
@@ -72,6 +75,10 @@ pub struct App {
     pub timeline: Timeline,
     pub view: View,
     pub drag: Option<Drag>,
+    /// Only for watching, not exported.
+    pub playback_speed: f64,
+    /// Of the `<` `>` and the `<<` `>>` buttons.
+    pub steps: [Step; 2],
     pub export: ExportPanel,
     pub popup: Option<Popup>,
     pub zones: Vec<HitZone>,
@@ -102,6 +109,8 @@ impl App {
             timeline: Timeline::default(),
             view: View::default(),
             drag: None,
+            playback_speed: 1.0,
+            steps: [Step::Frame, Step::Second],
             export: ExportPanel::default(),
             popup: None,
             zones: Vec::new(),
@@ -169,11 +178,19 @@ impl App {
         self.playback_count += 1;
         let id = self.playback_count;
         let notifier = self.notifier.clone();
-        let playback = Playback::start(&self.timeline, self.preview_size(), move |ended| {
+        let playback = Playback::start(&self.timeline, self.preview_size(), self.playback_speed, move |ended| {
             notifier.send(Event::Playback { id, ended });
         });
         self.playback = Some((id, playback));
         self.wanted_still = None;
+    }
+
+    pub fn set_playback_speed(&mut self, speed: f64) {
+        self.playback_speed = speed;
+        if self.is_playing() {
+            self.pause();
+            self.toggle_playback();
+        }
     }
 
     /// Size of the canvas in pixels.
