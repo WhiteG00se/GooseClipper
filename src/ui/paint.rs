@@ -7,9 +7,11 @@ use super::widgets::{
 };
 use crate::timeline::Step;
 
-pub const PAD: f32 = 18.0;
+const PAD: f32 = 18.0;
 const GAP: f32 = 10.0;
-pub const HEADER_H: f32 = 28.0;
+/// From the top edge of the window.
+pub const HEADER_H: f32 = 48.0;
+const HEADER_BUTTON_W: f32 = 46.0;
 const FOOTER_H: f32 = 34.0;
 const ICON_W: f32 = 36.0;
 const STEP_W: f32 = 48.0;
@@ -29,7 +31,7 @@ impl Layout {
         let timeline_h = timeline_height(h);
         let timeline = Rect::new(PAD, footer.y - GAP - timeline_h, inner, timeline_h);
         let controls = Rect::new(PAD, timeline.y - GAP - CONTROL_H, inner, CONTROL_H);
-        let top = PAD + HEADER_H + GAP;
+        let top = HEADER_H + 8.0;
         let preview = Rect::new(PAD, top, inner, (controls.y - GAP - top).max(1.0));
         Self { preview, controls, timeline, footer }
     }
@@ -60,22 +62,21 @@ pub fn paint(r: &mut Renderer, app: &mut App) -> Result<(), String> {
 }
 
 fn paint_header(p: &mut Painter, app: &App) {
-    let size = HEADER_H;
-    p.r.draw_app_icon(Rect::new(PAD, PAD - 2.0, 32.0, 32.0));
-    let title = Rect::new(PAD + 40.0, PAD, 200.0, size);
+    p.r.draw_app_icon(Rect::new(PAD, (HEADER_H - 32.0) * 0.5, 32.0, 32.0));
+    let title = Rect::new(PAD + 40.0, 0.0, 200.0, HEADER_H);
     p.text("Goose Clipper", title, TextStyle::Title, Align::Left, TEXT_PRIMARY);
 
-    let mut x = app.size.0 - PAD - size;
+    let mut x = app.size.0;
     let maximize = if app.maximized { glyph::RESTORE } else { glyph::MAXIMIZE };
-    let mut button = |id, label, look, gap: f32| {
-        p.button(id, Rect::new(x, PAD, size, size), label, TextStyle::Icon, look);
-        x -= size + gap;
+    let mut button = |id, label, enabled| {
+        x -= HEADER_BUTTON_W;
+        p.header_button(id, Rect::new(x, 0.0, HEADER_BUTTON_W, HEADER_H), label, enabled);
     };
-    button(Hit::Close, glyph::CLOSE, Look::Normal, 6.0);
-    button(Hit::Maximize, maximize, Look::Normal, 6.0);
-    button(Hit::Minimize, glyph::MINIMIZE, Look::Normal, 24.0);
-    button(Hit::Redo, glyph::REDO, Look::enabled(app.timeline.can_redo()), 6.0);
-    button(Hit::Undo, glyph::UNDO, Look::enabled(app.timeline.can_undo()), 6.0);
+    button(Hit::Close, glyph::CLOSE, true);
+    button(Hit::Maximize, maximize, true);
+    button(Hit::Minimize, glyph::MINIMIZE, true);
+    button(Hit::Redo, glyph::REDO, app.timeline.can_redo());
+    button(Hit::Undo, glyph::UNDO, app.timeline.can_undo());
 }
 
 fn paint_preview(p: &mut Painter, app: &App) {

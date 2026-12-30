@@ -22,7 +22,7 @@ use windows::core::{PCWSTR, w};
 
 use super::dialogs::{pick_files, pick_target, sort_by_name};
 use super::dwm::{apply_frosted_glass, maximized_area, window_dpi, work_area};
-use super::paint::{HEADER_H, PAD, paint};
+use super::paint::{HEADER_H, paint};
 use super::renderer::Renderer;
 use super::state::{Action, App, WM_APP_EVENT};
 use super::widgets::Hit;
@@ -256,7 +256,7 @@ impl Window {
                 _ => {}
             }
         }
-        if y < PAD + HEADER_H && matches!(app.hit_test(x, y), None | Some(Hit::Blocker)) {
+        if y < HEADER_H && matches!(app.hit_test(x, y), None | Some(Hit::Blocker)) {
             return HTCAPTION;
         }
         HTCLIENT

@@ -171,6 +171,23 @@ impl Painter<'_> {
         self.zones.push(HitZone { id, rect });
     }
 
+    /// Fills its whole rect, so it also works at the very edge of the screen.
+    pub fn header_button(&mut self, id: Hit, rect: Rect, icon: &str, enabled: bool) {
+        let hovered = enabled && self.hovered == Some(id);
+        if hovered {
+            self.r.fill_rect(rect, if id == Hit::Close { CLOSE_HOVER } else { CTRL_HOVER });
+        }
+        let color = match enabled {
+            false => TEXT_MUTED,
+            true if hovered => TEXT_PRIMARY,
+            true => TEXT_SECONDARY,
+        };
+        self.text(icon, rect, TextStyle::Icon, Align::Center, color);
+        if enabled {
+            self.zone(id, rect);
+        }
+    }
+
     pub fn button(&mut self, id: Hit, rect: Rect, label: &str, style: TextStyle, look: Look) {
         let color = self.empty_button(id, rect, look);
         self.text(label, rect, style, Align::Center, color);
@@ -205,7 +222,6 @@ impl Painter<'_> {
         let bg = match look {
             Look::Active if hovered => Rgba::new(145, 212, 255, 0.32),
             Look::Active => CTRL_ACTIVE_BG,
-            _ if hovered && id == Hit::Close => CLOSE_HOVER,
             _ if hovered => CTRL_HOVER,
             _ => CTRL_BG,
         };
