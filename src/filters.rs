@@ -81,9 +81,9 @@ pub fn look(media: &Media, w: u32, h: u32, pixels: Pixels, scaler: &str) -> Stri
     let mut out = String::new();
     let mut scale = format!("scale={w}:{h}:flags={scaler}");
     if color.is_hdr() {
-        // Scaled first, because tone mapping is slow.
+        // Scaled first, because tone mapping is slow. zscale needs 4:4:4 for odd sizes.
         out += &format!(
-            "{scale},zscale=tin={}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,\
+            "{scale},format=yuv444p10le,zscale=tin={}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,\
              zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv444p10le,",
             color.transfer
         );

@@ -11,7 +11,7 @@ use super::timeline_view::{Drag, View};
 use super::widgets::{Hit, HitZone, Rect};
 use crate::export::original_size;
 use crate::media::{Image, Media, TempDir, fit, import};
-use crate::player::{Playback, StillRequest, Stills};
+use crate::player::{Player, PlayerEvent};
 use crate::timeline::{Step, Timeline};
 
 /// Posted when a background thread has sent an `Event`.
@@ -22,8 +22,7 @@ const MAX_PREVIEW: (u32, u32) = (1920, 1080);
 pub enum Event {
     Imported(Result<Media, String>),
     ImportDone,
-    Still(StillRequest, Option<Arc<Image>>),
-    Playback { id: u64, ended: bool },
+    Player(PlayerEvent),
     Progress(f32),
     /// The saved file, or `None` if canceled.
     Exported(Result<Option<PathBuf>, String>),
@@ -93,10 +92,11 @@ pub struct App {
     pub maximized: bool,
     pub notifier: Notifier,
     events: Receiver<Event>,
-    playback: Option<(u64, Playback)>,
-    playback_count: u64,
-    stills: Stills,
-    wanted_still: Option<StillRequest>,
+    playing: bool,
+    play_size: (u32, u32),
+    player: Player,
+    /// `(media_id, frame, max_size, scrubbing)` last requested while paused.
+    shown_still: Option<(u64, i64, (u32, u32), bool)>,
     temp: TempDir,
 }
 
@@ -104,13 +104,13 @@ impl App {
     pub fn new(hwnd: HWND) -> Result<Self, String> {
         let (tx, events) = channel();
         let notifier = Notifier { tx, hwnd: hwnd.0 as isize };
-        let still_notifier = notifier.clone();
+        let player_notifier = notifier.clone();
         Ok(Self {
             timeline: Timeline::default(),
             view: View::default(),
             drag: None,
             playback_speed: 1.0,
-            steps: [Step::Frame, Step::Second],
+            steps: [Step::FiveSeconds, Step::Row],
             export: ExportPanel::default(),
             popup: None,
             zones: Vec::new(),
@@ -123,10 +123,10 @@ impl App {
             maximized: false,
             notifier,
             events,
-            playback: None,
-            playback_count: 0,
-            stills: Stills::new(move |request, image| still_notifier.send(Event::Still(request, image))),
-            wanted_still: None,
+            playing: false,
+            play_size: (0, 0),
+            player: Player::new(move |event| player_notifier.send(Event::Player(event))),
+            shown_still: None,
             temp: TempDir::new()?,
         })
     }
@@ -161,36 +161,49 @@ impl App {
     }
 
     pub fn is_playing(&self) -> bool {
-        self.playback.is_some()
+        self.playing
     }
 
     pub fn pause(&mut self) {
-        self.playback = None;
+        if self.playing {
+            self.playing = false;
+            self.player.pause();
+        }
     }
 
     pub fn toggle_playback(&mut self) {
-        if self.playback.take().is_some() || self.timeline.clips.is_empty() {
+        if self.is_playing() || self.timeline.clips.is_empty() {
+            self.pause();
             return;
         }
         if self.timeline.at_end() {
             self.timeline.seek(0.0);
         }
-        self.playback_count += 1;
-        let id = self.playback_count;
-        let notifier = self.notifier.clone();
-        let playback = Playback::start(&self.timeline, self.preview_size(), self.playback_speed, move |ended| {
-            notifier.send(Event::Playback { id, ended });
-        });
-        self.playback = Some((id, playback));
-        self.wanted_still = None;
+        self.play_from_playhead();
+    }
+
+    /// Plays or jumps playback to the current playhead without restarting readers.
+    pub fn play_from_playhead(&mut self) {
+        let size = self.preview_size();
+        self.play_size = size;
+        self.playing = true;
+        self.shown_still = None;
+        self.player.play(&self.timeline, size, self.playback_speed);
     }
 
     pub fn set_playback_speed(&mut self, speed: f64) {
         self.playback_speed = speed;
         if self.is_playing() {
-            self.pause();
-            self.toggle_playback();
+            self.play_from_playhead();
         }
+    }
+
+    pub fn clear_shown_still(&mut self) {
+        self.shown_still = None;
+    }
+
+    pub fn sync_open_media(&self) {
+        self.player.retain_media(&self.timeline.clips);
     }
 
     /// Size of the canvas in pixels.
@@ -203,40 +216,42 @@ impl App {
 
     /// Makes the preview show the frame under the playhead.
     pub fn refresh_frame(&mut self) {
-        if self.is_playing() || self.size.0 <= 0.0 {
+        if self.size.0 <= 0.0 {
+            return;
+        }
+        let max = self.preview_size();
+        if self.is_playing() {
+            if max != self.play_size {
+                self.play_from_playhead();
+            }
             return;
         }
         let Some((index, frame)) = self.timeline.current() else {
             self.frame = None;
-            self.wanted_still = None;
+            self.shown_still = None;
+            self.player.pause();
             return;
         };
         let clip = &self.timeline.clips[index];
-        let max = self.preview_size();
-        let size = fit(clip.media.width, clip.media.height, max.0, max.1);
-        // Cut points and speed don't change how a frame looks.
-        let same = self.wanted_still.as_ref().is_some_and(|w| {
-            w.clip.media == clip.media && w.size == size && (w.frame == frame || clip.media.is_picture)
-        });
-        if !same {
-            let request = StillRequest { clip: clip.clone(), frame, size };
-            self.wanted_still = Some(request.clone());
-            self.stills.request(request);
+        let scrubbing = matches!(self.drag, Some(Drag::Scrub { moved: true, .. } | Drag::Trim(_)));
+        let key = (clip.media.id, if clip.media.is_picture { 0 } else { frame }, max, scrubbing);
+        if self.shown_still != Some(key) {
+            self.shown_still = Some(key);
+            self.player.show(&self.timeline, max, scrubbing);
         }
     }
 
     pub fn handle_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                Event::Imported(Ok(media)) => self.timeline.add(Arc::new(media)),
+                Event::Imported(Ok(media)) => {
+                    let media = Arc::new(media);
+                    self.player.prepare(media.clone());
+                    self.timeline.add(media);
+                }
                 Event::Imported(Err(e)) => self.show_error(e),
                 Event::ImportDone => self.importing -= 1,
-                Event::Still(request, image) => {
-                    if self.wanted_still.as_ref() == Some(&request) {
-                        self.frame = image;
-                    }
-                }
-                Event::Playback { id, ended } => self.handle_playback(id, ended),
+                Event::Player(event) => self.handle_player(event),
                 Event::Progress(value) => self.export.set_progress(value),
                 Event::Exported(result) => {
                     self.export.finished();
@@ -254,27 +269,33 @@ impl App {
         }
     }
 
-    fn handle_playback(&mut self, id: u64, ended: bool) {
-        let Some((current, playback)) = &self.playback else {
-            return;
-        };
-        if *current != id {
-            return;
-        }
-        if let Some((time, image)) = playback.take_frame() {
-            let row = |timeline: &Timeline| timeline.current().map(|(i, _)| i);
-            let before = row(&self.timeline);
-            self.timeline.seek(time);
-            self.frame = Some(image);
-            self.follow_time();
-            // Otherwise the other rows couldn't be reached while playing.
-            if row(&self.timeline) != before {
-                self.follow_row();
+    fn handle_player(&mut self, event: PlayerEvent) {
+        match event {
+            PlayerEvent::Frame => {
+                if let Some((time, image)) = self.player.take_frame() {
+                    let hold_playhead = matches!(self.drag, Some(Drag::Scrub { moved: true, .. }));
+                    if let Some(time) = time
+                        && self.is_playing()
+                        && !hold_playhead
+                    {
+                        let row = |timeline: &Timeline| timeline.current().map(|(i, _)| i);
+                        let before = row(&self.timeline);
+                        self.timeline.seek(time);
+                        self.follow_time();
+                        // Otherwise the other rows couldn't be reached while playing.
+                        if row(&self.timeline) != before {
+                            self.follow_row();
+                        }
+                    }
+                    self.frame = Some(image);
+                }
             }
-        }
-        if ended {
-            self.playback = None;
-            self.timeline.seek(f64::MAX);
+            PlayerEvent::Ended(rev) => {
+                if self.is_playing() && self.player.generation() == rev {
+                    self.playing = false;
+                    self.timeline.seek(f64::MAX);
+                }
+            }
         }
     }
 }

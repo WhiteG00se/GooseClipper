@@ -31,6 +31,7 @@ pub mod glyph {
     pub const PAUSE: &str = "\u{E769}";
     pub const BACK: &str = "\u{E76B}";
     pub const FORWARD: &str = "\u{E76C}";
+    pub const SPEED: &str = "\u{EC4A}";
     pub const UNDO: &str = "\u{E7A7}";
     pub const REDO: &str = "\u{E7A6}";
     pub const CUT: &str = "\u{E8C6}";
@@ -171,6 +172,35 @@ impl Painter<'_> {
     }
 
     pub fn button(&mut self, id: Hit, rect: Rect, label: &str, style: TextStyle, look: Look) {
+        let color = self.empty_button(id, rect, look);
+        self.text(label, rect, style, Align::Center, color);
+    }
+
+    /// An icon with a text below.
+    pub fn icon_button(&mut self, id: Hit, rect: Rect, icon: &str, label: &str, look: Look) {
+        let color = self.empty_button(id, rect, look);
+        let half = Rect { h: rect.h * 0.5, ..rect };
+        self.text(icon, Rect { y: rect.y + 3.0, ..half }, TextStyle::Icon, Align::Center, color);
+        self.text(label, Rect { y: rect.y + half.h - 2.0, ..half }, TextStyle::Caption, Align::Center, color);
+    }
+
+    /// One or two arrows, with the length of the step behind them.
+    pub fn step_button(&mut self, rect: Rect, (big, forward): (bool, bool), label: &str, look: Look) {
+        let color = self.empty_button(Hit::Step { big, forward }, rect, look);
+        let arrow = if forward { glyph::FORWARD } else { glyph::BACK };
+        let side = if forward { 1.0 } else { -1.0 };
+        // The font has no double arrows.
+        let offsets: &[f32] = if big { &[7.0, 14.0] } else { &[11.0] };
+        for offset in offsets {
+            let rect = Rect { x: rect.x + side * offset, ..rect };
+            self.text(arrow, rect, TextStyle::Icon, Align::Center, color);
+        }
+        let label_rect = Rect { x: rect.x - side * 8.0, ..rect };
+        self.text(label, label_rect, TextStyle::Caption, Align::Center, color);
+    }
+
+    /// Returns the color for the content.
+    fn empty_button(&mut self, id: Hit, rect: Rect, look: Look) -> Rgba {
         let hovered = look != Look::Disabled && self.hovered == Some(id);
         let bg = match look {
             Look::Active if hovered => Rgba::new(145, 212, 255, 0.32),
@@ -187,14 +217,10 @@ impl Painter<'_> {
         self.r.fill_round_rect(rect, 8.0, bg);
         let border = if look == Look::Active { CTRL_ACTIVE_BORDER } else { Rgba::new(255, 255, 255, 0.06) };
         self.r.stroke_round_rect(rect, 8.0, 1.0, border);
-        // The font has no double arrows.
-        let offsets: &[f32] = if matches!(id, Hit::Step { big: true, .. }) { &[-3.5, 3.5] } else { &[0.0] };
-        for dx in offsets {
-            self.text(label, Rect { x: rect.x + dx, ..rect }, style, Align::Center, color);
-        }
         if look != Look::Disabled {
             self.zone(id, rect);
         }
+        color
     }
 
     pub fn dropdown(&mut self, id: Hit, rect: Rect, label: &str, open: bool) {

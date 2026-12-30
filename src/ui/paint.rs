@@ -12,6 +12,7 @@ const GAP: f32 = 10.0;
 pub const HEADER_H: f32 = 28.0;
 const FOOTER_H: f32 = 34.0;
 const ICON_W: f32 = 36.0;
+const STEP_W: f32 = 48.0;
 pub const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0];
 
 pub struct Layout {
@@ -103,29 +104,27 @@ fn paint_controls(p: &mut Painter, app: &App) {
     let any = Look::enabled(!app.timeline.clips.is_empty());
     let icon = |x: f32| Rect::new(x, row.y, ICON_W, row.h);
     let play = if app.is_playing() { glyph::PAUSE } else { glyph::PLAY };
-    let step = |big, forward| Hit::Step { big, forward };
     let mut popup = None;
     let mut x = row.x;
-    for (id, symbol) in [
-        (step(true, false), glyph::BACK),
-        (step(false, false), glyph::BACK),
-        (Hit::PlayPause, play),
-        (step(false, true), glyph::FORWARD),
-        (step(true, true), glyph::FORWARD),
-    ] {
-        p.button(id, icon(x), symbol, TextStyle::Icon, any);
-        if let (Hit::Step { big, forward }, Some(open)) = (id, app.popup)
-            && open == (Popup::Step { big, forward })
-        {
-            let chosen = app.steps[usize::from(big)];
+    for button in [Some((true, false)), Some((false, false)), None, Some((false, true)), Some((true, true))] {
+        let Some((big, forward)) = button else {
+            p.button(Hit::PlayPause, icon(x), play, TextStyle::Icon, any);
+            x += ICON_W + 6.0;
+            continue;
+        };
+        let rect = Rect { w: STEP_W, ..icon(x) };
+        let chosen = app.steps[usize::from(big)];
+        p.step_button(rect, (big, forward), chosen.short_label(), any);
+        if app.popup == Some(Popup::Step { big, forward }) {
             let items = Step::ALL.iter().map(|&s| (s.label().to_string(), s == chosen)).collect();
-            popup = Some((Rect { w: 160.0, ..icon(x) }, items));
+            popup = Some((Rect { w: 160.0, ..rect }, items));
         }
-        x += ICON_W + 6.0;
+        x += STEP_W + 6.0;
     }
-    let speed = Rect::new(x, row.y, 116.0, row.h);
+    let speed = Rect::new(x, row.y, 170.0, row.h);
     let open = app.popup == Some(Popup::PlaybackSpeed);
-    p.dropdown(Hit::PlaybackSpeed, speed, &format!("Speed {}", speed_label(app.playback_speed)), open);
+    let text = format!("Preview Speed {}", speed_label(app.playback_speed));
+    p.dropdown(Hit::PlaybackSpeed, speed, &text, open);
     if open {
         popup = Some((speed, speed_items(app.playback_speed)));
     }
@@ -203,7 +202,7 @@ fn hint(app: &App, hit: Hit) -> String {
             return format!("{direction}: {step} ({ctrl}{arrow} arrow). Right-click to change");
         }
         Hit::PlayPause => "Play or pause (Space)",
-        Hit::PlaybackSpeed => "Playback speed in this window only, the export stays the same",
+        Hit::PlaybackSpeed => "Speed of the preview only, the export stays the same",
         Hit::ClipSpeed(_) => "Speed of this clip, also in the export",
         Hit::Mute => "Sound of the selected clip on or off (M)",
         Hit::Shorter | Hit::Longer => "How long the picture is shown",

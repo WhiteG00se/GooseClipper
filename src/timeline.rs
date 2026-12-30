@@ -58,19 +58,33 @@ pub enum Step {
     Frame,
     FiveFrames,
     Second,
+    FiveSeconds,
     /// To the start or end of the row, then of the next one.
     Row,
 }
 
 impl Step {
-    pub const ALL: [Self; 4] = [Self::Frame, Self::FiveFrames, Self::Second, Self::Row];
+    pub const ALL: [Self; 5] =
+        [Self::Frame, Self::FiveFrames, Self::Second, Self::FiveSeconds, Self::Row];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Frame => "1 frame",
             Self::FiveFrames => "5 frames",
             Self::Second => "1 second",
+            Self::FiveSeconds => "5 seconds",
             Self::Row => "Start / end of row",
+        }
+    }
+
+    /// For the buttons.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Frame => "1f",
+            Self::FiveFrames => "5f",
+            Self::Second => "1s",
+            Self::FiveSeconds => "5s",
+            Self::Row => "row",
         }
     }
 }
@@ -128,6 +142,7 @@ impl Timeline {
             Step::Frame => self.step_frame(forward),
             Step::FiveFrames => (0..5).for_each(|_| self.step_frame(forward)),
             Step::Second => self.seek(self.playhead + if forward { 1.0 } else { -1.0 }),
+            Step::FiveSeconds => self.seek(self.playhead + if forward { 5.0 } else { -5.0 }),
             Step::Row => self.step_row(forward),
         }
     }
@@ -262,6 +277,27 @@ impl Timeline {
     }
 }
 
+/// The part of the clips between two times, cut before the frames shown then, and its start.
+pub fn slice(clips: &[Clip], from: f64, to: f64) -> (Vec<Clip>, f64) {
+    let mut out = Vec::new();
+    let mut begin = 0.0;
+    let mut start = 0.0;
+    for clip in clips {
+        let rate = clip.frame_rate();
+        let frames = (clip.end - clip.first) as f64;
+        let cut = |time: f64| ((time - start) * rate + EPSILON).floor().clamp(0.0, frames) as i64;
+        let (first, end) = (cut(from), cut(to));
+        if first < end {
+            if out.is_empty() {
+                begin = start + first as f64 / rate;
+            }
+            out.push(Clip { first: clip.first + first, end: clip.first + end, ..clip.clone() });
+        }
+        start += clip.duration();
+    }
+    (out, begin)
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -375,6 +411,22 @@ pub mod tests {
             t.step(step, forward);
             assert_eq!(t.current(), Some(expected), "{step:?} {forward}");
         }
+    }
+
+    #[test]
+    fn slices_at_whole_frames() {
+        let mut t = Timeline::default();
+        t.add(media(1, 100, false));
+        t.add(media(2, 60, false));
+        t.change(1, |c| (c.first, c.speed) = (20, 2.0));
+        let cut = |from, to| {
+            let (clips, begin) = slice(&t.clips, from, to);
+            let ranges: Vec<_> = clips.iter().map(|c| (c.media.id, c.first, c.end)).collect();
+            (ranges, (begin * 30.0).round())
+        };
+        assert_eq!(cut(1.01, f64::INFINITY), (vec![(1, 30, 100), (2, 20, 60)], 30.0));
+        assert_eq!(cut(0.0, 1.0), (vec![(1, 0, 30)], 0.0));
+        assert_eq!(cut(100.0 / 30.0, 110.0 / 30.0), (vec![(2, 20, 40)], 100.0));
     }
 
     #[test]

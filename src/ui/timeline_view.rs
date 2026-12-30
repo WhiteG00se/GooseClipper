@@ -13,8 +13,7 @@ const ROW_H: f32 = 46.0;
 const ROW_GAP: f32 = 4.0;
 const MIN_ROWS: f32 = 3.0;
 const CARD_PAD: (f32, f32) = (10.0, 8.0);
-const DELETE_W: f32 = 32.0;
-const SPEED_W: f32 = 48.0;
+const BUTTON_W: f32 = 42.0;
 const BUTTON_GAP: f32 = 8.0;
 const ROW_BG: Rgba = Rgba::new(255, 255, 255, 0.012);
 const CLIP_HOVER: Rgba = Rgba::new(255, 255, 255, 0.16);
@@ -49,7 +48,7 @@ pub fn timeline_height(window_h: f32) -> f32 {
 }
 
 pub enum Drag {
-    Scrub,
+    Scrub { from_x: f32, was_playing: bool, moved: bool },
     Move { index: usize, from_y: f32, x: f32, y: f32, moved: bool },
     Trim(Trim),
 }
@@ -92,7 +91,7 @@ impl App {
     /// The area of the clips, below the ruler and left of the buttons of each row.
     fn track(&self) -> Rect {
         let card = self.layout().timeline.inset(CARD_PAD.0, CARD_PAD.1);
-        let buttons = BUTTON_GAP + SPEED_W + BUTTON_GAP + DELETE_W;
+        let buttons = (BUTTON_GAP + BUTTON_W) * 2.0;
         Rect::new(card.x, card.y + RULER_H, card.w - buttons, card.h - RULER_H)
     }
 
@@ -181,27 +180,42 @@ impl App {
     }
 
     pub fn start_drag(&mut self, hit: Hit, x: f32, y: f32) {
-        self.pause();
-        let trim = |index, at_start| {
+        let was_playing = self.is_playing();
+        let make_trim = |app: &mut Self, index, at_start| {
+            app.pause();
             Drag::Trim(Trim {
                 index,
                 at_start,
                 from_x: x,
-                before: self.timeline.clips.clone(),
-                pixels_per_second: self.pixels_per_second(),
-                scroll: self.view.scroll,
+                before: app.timeline.clips.clone(),
+                pixels_per_second: app.pixels_per_second(),
+                scroll: app.view.scroll,
             })
         };
         self.drag = match hit {
-            Hit::TrimStart(index) => Some(trim(index, true)),
-            Hit::TrimEnd(index) => Some(trim(index, false)),
+            Hit::TrimStart(index) => Some(make_trim(self, index, true)),
+            Hit::TrimEnd(index) => Some(make_trim(self, index, false)),
             Hit::Clip(index) => {
                 self.timeline.seek(self.time_at(x));
+                if was_playing {
+                    if self.timeline.at_end() {
+                        self.pause();
+                    } else {
+                        self.play_from_playhead();
+                    }
+                }
                 Some(Drag::Move { index, from_y: y, x, y, moved: false })
             }
             _ => {
                 self.timeline.seek(self.time_at(x));
-                Some(Drag::Scrub)
+                if was_playing {
+                    if self.timeline.at_end() {
+                        self.pause();
+                    } else {
+                        self.play_from_playhead();
+                    }
+                }
+                Some(Drag::Scrub { from_x: x, was_playing, moved: false })
             }
         };
     }
@@ -209,11 +223,22 @@ impl App {
     pub fn drag_to(&mut self, new_x: f32, new_y: f32) {
         let time = self.time_at(new_x);
         let track = self.track();
+        let mut should_pause = false;
         match &mut self.drag {
-            Some(Drag::Scrub) => self.timeline.seek(time),
+            Some(Drag::Scrub { from_x, was_playing, moved }) => {
+                if !*moved && (new_x - *from_x).abs() > 3.0 {
+                    *moved = true;
+                    should_pause = *was_playing;
+                }
+                if *moved {
+                    self.timeline.seek(time);
+                }
+            }
             Some(Drag::Move { from_y, x, y, moved, .. }) => {
                 (*x, *y) = (new_x, new_y);
-                *moved |= (new_y - *from_y).abs() > DRAG_THRESHOLD;
+                let just_moved = !*moved && (new_y - *from_y).abs() > DRAG_THRESHOLD;
+                *moved |= just_moved;
+                should_pause = just_moved;
                 if *moved && new_y < track.y {
                     self.view.row_scroll -= DRAG_SCROLL;
                 } else if *moved && new_y > track.bottom() {
@@ -223,15 +248,28 @@ impl App {
             Some(Drag::Trim(trim)) => self.view.scroll = trim.apply(&mut self.timeline, new_x),
             None => {}
         }
+        if should_pause {
+            self.pause();
+        }
     }
 
     pub fn end_drag(&mut self) {
         match self.drag.take() {
+            Some(Drag::Scrub { was_playing, moved: true, .. }) => {
+                if was_playing && !self.timeline.at_end() {
+                    self.play_from_playhead();
+                } else {
+                    self.clear_shown_still();
+                }
+            }
             Some(Drag::Move { index, y, moved: true, .. }) => {
                 let gap = self.gap_at(y);
                 self.timeline.move_clip(index, gap);
             }
-            Some(Drag::Trim(trim)) => self.timeline.commit(trim.before),
+            Some(Drag::Trim(trim)) => {
+                self.timeline.commit(trim.before);
+                self.clear_shown_still();
+            }
             _ => {}
         }
         self.clamp_view();
@@ -290,7 +328,7 @@ impl App {
     }
 
     fn speed_button(&self, index: usize) -> Rect {
-        Rect::new(self.track().right() + BUTTON_GAP, self.row_y(index), SPEED_W, ROW_H - ROW_GAP)
+        Rect::new(self.track().right() + BUTTON_GAP, self.row_y(index), BUTTON_W, ROW_H - ROW_GAP)
     }
 
     /// The background and buttons of every visible row, and the scroll position.
@@ -303,8 +341,8 @@ impl App {
             let clip = &self.timeline.clips[i];
             let look = if clip.media.is_picture { Look::Disabled } else { Look::active(clip.speed != 1.0) };
             let button = self.speed_button(i);
-            p.button(Hit::ClipSpeed(i), button, &speed_label(clip.speed), TextStyle::Small, look);
-            let button = Rect { x: button.right() + BUTTON_GAP, w: DELETE_W, ..button };
+            p.icon_button(Hit::ClipSpeed(i), button, glyph::SPEED, &speed_label(clip.speed), look);
+            let button = Rect { x: button.right() + BUTTON_GAP, ..button };
             p.button(Hit::Delete(i), button, glyph::DELETE, TextStyle::Icon, Look::Normal);
         }
         if count > shown {

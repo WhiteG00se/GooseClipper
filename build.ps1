@@ -26,19 +26,27 @@ if (-not $mingwHome) {
 if ($Arch -eq 'arm64') {
     $target = 'aarch64-pc-windows-gnullvm'
     $toolPrefix = 'aarch64-w64-mingw32'
-    $ffmpegHome = if ($env:FFMPEG_ARM64_HOME) { $env:FFMPEG_ARM64_HOME } else { 'D:\AI\Tools\ffmpeg-arm64\bin' }
+    $ffmpegShared = if ($env:FFMPEG_ARM64_SHARED_HOME) { $env:FFMPEG_ARM64_SHARED_HOME } else { 'D:\AI\Tools\ffmpeg-arm64-shared' }
     $env:CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = Join-Path $mingwHome "bin\$toolPrefix-clang.exe"
 } else {
     $target = 'x86_64-pc-windows-gnu'
     $toolPrefix = 'x86_64-w64-mingw32'
-    $ffmpegHome = if ($env:FFMPEG_HOME) { $env:FFMPEG_HOME } else { 'D:\AI\Tools\ffmpeg\bin' }
+    $ffmpegShared = if ($env:FFMPEG_SHARED_HOME) { $env:FFMPEG_SHARED_HOME } else { 'D:\AI\Tools\ffmpeg-shared' }
+}
+
+$ffmpegHome = Join-Path $ffmpegShared 'bin'
+if (-not (Test-Path (Join-Path $ffmpegShared 'include\libavformat\avformat.h'))) {
+    throw "Shared FFmpeg for $Arch not found in $ffmpegShared"
 }
 
 $env:CARGO_HOME = $cargoHome
 $env:RUSTUP_HOME = $rustupHome
+$env:FFMPEG_SHARED_DIR = $ffmpegShared
 $env:FFMPEG_HOME = $ffmpegHome
-$env:PATH = "$(Join-Path $cargoHome 'bin');$env:PATH"
+$env:PATH = "$(Join-Path $cargoHome 'bin');$ffmpegHome;$env:PATH"
 $env:WINDRES = Join-Path $mingwHome "bin\$toolPrefix-windres.exe"
+$env:CC = Join-Path $mingwHome "bin\$toolPrefix-clang.exe"
+$env:AR = Join-Path $mingwHome "bin\$toolPrefix-ar.exe"
 
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
 $cargoArgs = @(switch ($Mode) {
@@ -69,7 +77,10 @@ if ($Mode -eq 'Debug' -or $Mode -eq 'Release') {
     }
     Copy-Item -LiteralPath $srcExe -Destination $outExe -Force
 
-    foreach ($tool in 'ffmpeg.exe', 'ffprobe.exe') {
+    $runtimeFiles = @('ffmpeg.exe', 'ffprobe.exe') + @(
+        Get-ChildItem -LiteralPath $ffmpegHome -Filter '*.dll' | Select-Object -ExpandProperty Name
+    )
+    foreach ($tool in $runtimeFiles) {
         $src = Get-Item (Join-Path $ffmpegHome $tool) -ErrorAction SilentlyContinue
         if (-not $src) {
             throw "$tool for $Arch not found in $ffmpegHome"

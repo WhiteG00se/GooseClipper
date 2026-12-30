@@ -141,6 +141,16 @@ fn saves_pictures_in_every_format() {
 }
 
 #[test]
+fn shows_hdr_in_odd_sizes() {
+    let dir = TempDir::new().unwrap();
+    let video = make(&dir, "a.mkv", "-f lavfi -i testsrc2=s=640x360:r=25:d=1 -vf format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc -c:v ffv1");
+    assert!(video.color.is_hdr());
+    let target = dir.path().join("shot.png");
+    export_picture(&Clip::new(video), 5, Format::Png, (321, 181), &target).unwrap();
+    assert_eq!(import(&target, dir.path()).unwrap().width, 321);
+}
+
+#[test]
 fn never_overwrites_sources_or_leaves_parts() {
     let dir = TempDir::new().unwrap();
     let video = make(&dir, "a.mp4", "-f lavfi -i testsrc2=s=320x180:r=25:d=1 -c:v libx264");

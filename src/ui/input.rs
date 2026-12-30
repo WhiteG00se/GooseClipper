@@ -74,12 +74,19 @@ impl App {
     fn edit(&mut self, hit: Hit) {
         self.pause();
         match hit {
-            Hit::Undo => self.timeline.undo(),
-            Hit::Redo => self.timeline.redo(),
+            Hit::Undo => {
+                self.timeline.undo();
+                self.sync_open_media();
+            }
+            Hit::Redo => {
+                self.timeline.redo();
+                self.sync_open_media();
+            }
             Hit::Split => self.timeline.split(),
             Hit::Delete(index) => {
                 let is_current = self.timeline.current().is_some_and(|(i, _)| i == index);
                 self.timeline.delete(index);
+                self.sync_open_media();
                 if !is_current {
                     // The rows stay where they are, to remove more of them.
                     return;
@@ -145,13 +152,12 @@ impl App {
 
     /// Goes on playing from the new position if it was playing before.
     fn move_playhead(&mut self, change: impl FnOnce(&mut Timeline)) {
-        let was_playing = self.is_playing();
-        self.pause();
         change(&mut self.timeline);
         self.follow_playhead();
-        // Playing from the end would start over.
-        if was_playing && !self.timeline.at_end() {
-            self.toggle_playback();
+        if self.timeline.at_end() {
+            self.pause();
+        } else if self.is_playing() {
+            self.play_from_playhead();
         }
     }
 }

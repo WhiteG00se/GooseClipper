@@ -30,7 +30,7 @@ use crate::start_menu;
 
 const CLASS_NAME: PCWSTR = w!("GooseClipperWindow");
 const SIZE_DIP: (f32, f32) = (1100.0, 760.0);
-const MIN_SIZE_DIP: (f32, f32) = (720.0, 600.0);
+const MIN_SIZE_DIP: (f32, f32) = (840.0, 600.0);
 const RESIZE_BORDER_DIP: f32 = 6.0;
 
 struct Window {
